@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Registre de présence</title>
+<style>
+:root{--fond:#eef2f7;--carte:#fff;--texte:#14233b;--bleu:#1f4fd1;--vert:#137a46;--rouge:#b3261e;--ambre:#9a6200}
+*{box-sizing:border-box}
+body{margin:0;padding:16px;background:var(--fond);color:var(--texte);font:16px/1.5 system-ui,sans-serif}
+main{display:grid;gap:16px;max-width:1100px;margin:auto;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));align-items:start}
+section{background:var(--carte);border-radius:8px;padding:16px;min-width:0}
+.camera{position:relative}
+video{width:100%;display:block;border-radius:6px;background:#000}
+canvas{position:absolute;inset:0;width:100%;height:100%}
+input,button{font:inherit;padding:10px 14px;border-radius:6px;border:1px solid #b8c2d1;margin-top:8px}
+button{background:var(--bleu);color:#fff;border:0;cursor:pointer}
+.totaux{display:flex;gap:24px}.totaux b{display:block;font-size:2.5rem;line-height:1}
+.Présent{color:var(--vert)}.Absent{color:var(--rouge)}.retard{color:var(--ambre)}
+table{width:100%;border-collapse:collapse;margin-top:16px}
+td,th{text-align:left;padding:8px 4px;border-bottom:1px solid #dde3ec}
+td button{margin:0;padding:2px 8px;background:none;color:var(--rouge)}
+</style>
+</head>
+<body>
+<main>
+<section>
+  <h1>Registre de présence</h1>
+  <div class="camera"><video id="video" autoplay muted playsinline></video><canvas id="dessin"></canvas></div>
+  <button id="pointer">Démarrer le pointage</button>
+  <div><input id="nom" placeholder="Nom complet" aria-label="Nom complet">
+  <button id="inscrire">Inscrire ce visage</button></div>
+  <p id="message" role="status"></p>
+</section>
+<section>
+  <div class="totaux">
+    <div class="Présent"><b id="presents">0</b>Présents</div>
+    <div class="Absent"><b id="absents">0</b>Absents</div>
+    <div class="retard"><b id="retards">0</b>En retard</div>
+  </div>
+  <table><thead><tr><th>Nom</th><th>Statut</th><th>Heure</th><th></th></tr></thead><tbody id="lignes"></tbody></table>
+  <p><a href="/export.csv">Exporter vers Excel (CSV)</a></p>
+</section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const video = $("video"), dessin = $("dessin"), msg = $("message");
+let actif = false;
+
+navigator.mediaDevices.getUserMedia({video:{facingMode:"user"}})
+  .then(flux => video.srcObject = flux)
+  .catch(() => msg.textContent = "Caméra inaccessible. Autorisez-la dans le navigateur.");
+
+function photo(){
+  const c = document.createElement("canvas");
+  c.width = 640; c.height = Math.round(640 * video.videoHeight / video.videoWidth);
+  c.getContext("2d").drawImage(video, 0, 0, c.width, c.height);
+  return c.toDataURL("image/jpeg", 0.85);
+}
+async function envoyer(url, corps){
+  const r = await fetch(url, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(corps)});
+  const d = await r.json();
+  if(!r.ok) throw new Error(d.message);
+  return d;
+}
+async function actualiser(){
+  const liste = await (await fetch("/presences")).json();
+  const compte = s => liste.filter(p => p.statut === s).length;
+  $("presents").textContent = compte("Présent") + compte("En retard");
+  $("absents").textContent = compte("Absent");
+  $("retards").textContent = compte("En retard");
+  $("lignes").replaceChildren(...liste.map(p => {
+    const tr = document.createElement("tr");
+    [p.nom, p.statut, p.heure].forEach((t, i) => {
+      const td = tr.insertCell(); td.textContent = t;
+      if(i === 1) td.className = t === "En retard" ? "retard" : t;
+    });
+    const b = document.createElement("button");
+    b.textContent = "Supprimer";
+    b.onclick = async () => {
+      if(confirm("Supprimer " + p.nom + " ?")){ await envoyer("/supprimer", {id:p.id}); actualiser(); }
+    };
+    tr.insertCell().append(b);
+    return tr;
+  }));
+}
+async function boucle(){
+  if(!actif) return;
+  try{
+    if(video.videoWidth){
+      const visages = await envoyer("/reconnaitre", {image:photo()});
+      dessin.width = video.videoWidth; dessin.height = video.videoHeight;
+      const g = dessin.getContext("2d");
+      g.lineWidth = 3; g.font = "bold 20px sans-serif";
+      for(const v of visages){
+        const [x,y,w,h] = v.boite.map((n,i) => n * (i % 2 ? dessin.height : dessin.width));
+        g.strokeStyle = g.fillStyle = v.nom === "Inconnu" ? "#ff5a4f" : "#2ee67f";
+        g.strokeRect(x,y,w,h); g.fillText(v.nom, x, y - 8);
+      }
+      await actualiser();
+    }
+  }catch(e){ msg.textContent = "Erreur de connexion au serveur."; }
+  setTimeout(boucle, 1000);
+}
+$("pointer").onclick = e => {
+  actif = !actif;
+  e.target.textContent = actif ? "Arrêter le pointage" : "Démarrer le pointage";
+  if(actif) boucle(); else dessin.width = dessin.width;
+};
+$("inscrire").onclick = async () => {
+  try{ msg.textContent = (await envoyer("/inscrire", {nom:$("nom").value, image:photo()})).message; $("nom").value = ""; actualiser(); }
+  catch(e){ msg.textContent = e.message; }
+};
+actualiser();
+</script>
+</body>
+</html>
