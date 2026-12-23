@@ -1,0 +1,5 @@
+presence.db
+*.onnx
+*.tmp
+__pycache__/
+.venv/
